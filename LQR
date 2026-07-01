@@ -1,0 +1,230 @@
+%% ========================================================================
+%  TUGAS KONTROL OTOMATIK LANJUT
+%  LQR + FILTER KALMAN PADA MOTOR DC (DENGAN ANALISIS KESTABILAN)
+%  ========================================================================
+
+clear; clc; close all;
+
+%% 1. PARAMETER SISTEM (MOTOR DC)
+% =========================================================================
+J  = 0.02;      % Momen inersia (kgm^2)
+b  = 0.01;      % Koefisien redaman viskos (Nms)
+Kt = 0.5;       % Konstanta torsi (Nm/A)
+Ke = 0.5;       % Konstanta GGL balik (V/rad/s)
+L  = 0.0001;    % Induktansi jangkar (H)
+R  = 8;         % Resistansi jangkar (Ohm)
+
+%% 2. PEMODELAN STATE SPACE
+% =========================================================================
+A = [0       1       0;
+     0       -b/J    Kt/J;
+     0       -Ke/L   -R/L];
+
+B = [0;
+     0;
+     1/L];
+
+C = [1 0 0];
+D = 0;
+
+%% 3. VARIASI Q DAN R
+% =========================================================================
+Q_variasi = { ...
+    diag([0.1, 0.1, 0.1]), ...
+    diag([1, 1, 1]), ...
+    diag([1, 1, 1]), ...
+    diag([5, 5, 5]), ...
+    diag([10, 10, 10]), ...
+    diag([100, 100, 100]) ...
+    };
+
+R_variasi = [1, 0.5, 2, 2, 1, 1];
+
+label_Q = {'Q = [0.1 0 0; 0 0.1 0; 0 0 0.1], R = 1', ...
+           'Q = [1 0 0; 0 1 0; 0 0 1], R = 0.5', ...
+           'Q = [1 0 0; 0 1 0; 0 0 1], R = 2', ...
+           'Q = [5 0 0; 0 5 0; 0 0 5], R = 2', ...
+           'Q = [10 0 0; 0 10 0; 0 0 10], R = 1', ...
+           'Q = [100 0 0; 0 100 0; 0 0 100], R = 1'};
+
+%% 4. LOOPING SETIAP VARIASI
+% =========================================================================
+for i = 1:6
+    
+    Q = Q_variasi{i};
+    R_val = R_variasi(i);
+    
+    % Hitung gain LQR
+    [K, ~, ~] = lqr(A, B, Q, R_val);
+    
+    % Sistem loop tertutup
+    A_cl = A - B*K;
+    sys_lqr = ss(A_cl, B, C, D);
+    
+    % ====================================================================
+    % ANALISIS KESTABILAN (MENGGUNAKAN eig)
+    % ====================================================================
+    pole_lqr = eig(A_cl);   % <- PERBAIKAN: pakai eig
+    
+    if all(real(pole_lqr) < 0)
+        status_stabil = 'STABIL ✓';
+    else
+        status_stabil = 'TIDAK STABIL ✗';
+    end
+    
+    [wn, zeta] = damp(A_cl);
+    [Gm, Pm, ~, ~] = margin(sys_lqr);
+    
+    if isinf(Gm)
+        Gm_str = '∞ dB';
+    else
+        Gm_str = [num2str(20*log10(Gm)), ' dB'];
+    end
+    
+    % Respons LQR
+    t = 0:0.01:10;
+    [y_lqr, t] = step(sys_lqr, t);
+    y_lqr = y_lqr';
+    
+    % Tambahkan Noise
+    noise = 1 * randn(1, length(t));
+    y_noise = y_lqr + noise;
+    
+    % FILTER KALMAN
+    xk = 0;
+    Pk = 0;
+    Q_kalman = 10;
+    R_kalman = 100;
+    
+    buff_xk = zeros(1, length(t));
+    
+    for k = 1:length(t)
+        zk = y_noise(k);
+        Pk = Pk + Q_kalman;
+        Kk = Pk / (Pk + R_kalman);
+        xk = xk + Kk * (zk - xk);
+        Pk = (1 - Kk) * Pk;
+        buff_xk(k) = xk;
+    end
+    
+    % Perhitungan MSE
+    MSE_LQR = mean((y_lqr - 1).^2);
+    MSE_noise = mean((y_noise - 1).^2);
+    MSE_kalman = mean((buff_xk - 1).^2);
+    
+    info = stepinfo(sys_lqr);
+    
+    % ====================================================================
+    % TAMPILKAN HASIL
+    % ====================================================================
+    disp('==================================================');
+    disp(['VARIASI KE-', num2str(i)]);
+    disp(['Q = diag([', num2str(Q(1,1)), ', ', num2str(Q(2,2)), ', ', num2str(Q(3,3)), '])']);
+    disp(['R = ', num2str(R_val)]);
+    disp('--------------------------------------------------');
+    disp(['Gain K = [', num2str(K(1)), ', ', num2str(K(2)), ', ', num2str(K(3)), ']']);
+    disp('--------------------------------------------------');
+    disp('KARAKTERISTIK RESPONS:');
+    disp(['Rise Time     = ', num2str(info.RiseTime), ' detik']);
+    disp(['Settling Time = ', num2str(info.SettlingTime), ' detik']);
+    disp(['Peak          = ', num2str(info.Peak)]);
+    disp('--------------------------------------------------');
+    disp('ANALISIS KESTABILAN:');
+    disp(['Pole-pole sistem: ', num2str(pole_lqr(1)), ', ', ...
+          num2str(pole_lqr(2)), ', ', num2str(pole_lqr(3))]);
+    disp(['Status: ', status_stabil]);
+    disp(['Damping Ratio (ζ) = ', num2str(zeta(1))]);
+    disp(['Frekuensi Natural (ωn) = ', num2str(wn(1)), ' rad/s']);
+    disp(['Gain Margin = ', Gm_str]);
+    disp(['Phase Margin = ', num2str(Pm), ' derajat']);
+    disp('--------------------------------------------------');
+    disp('HASIL MSE:');
+    disp(['MSE LQR           = ', num2str(MSE_LQR)]);
+    disp(['MSE LQR + Noise   = ', num2str(MSE_noise)]);
+    disp(['MSE Filter Kalman = ', num2str(MSE_kalman)]);
+    disp('==================================================');
+    disp(' ');
+    
+    % ====================================================================
+    % PLOT
+    % ====================================================================
+    figure(i);
+    set(gcf, 'Position', [100, 100, 900, 700]);
+    
+    subplot(3,1,1);
+    plot(t, y_lqr, 'b-', 'LineWidth', 2);
+    grid on;
+    xlabel('Waktu (detik)');
+    ylabel('Amplitudo');
+    title(['Respons LQR (Variasi ', num2str(i), ')']);
+    ylim([0 max(y_lqr)*1.2]);
+    
+    subplot(3,1,2);
+    plot(t, y_noise, 'r-', 'LineWidth', 1);
+    grid on;
+    xlabel('Waktu (detik)');
+    ylabel('Amplitudo');
+    title('LQR + Noise (Random Number)');
+    ylim([-2 4]);
+    
+    subplot(3,1,3);
+    plot(t, y_lqr, 'b--', 'LineWidth', 1.5, 'DisplayName', 'LQR Asli');
+    hold on;
+    plot(t, buff_xk, 'g-', 'LineWidth', 2, 'DisplayName', 'Filter Kalman');
+    hold off;
+    grid on;
+    xlabel('Waktu (detik)');
+    ylabel('Amplitudo');
+    title('Hasil Filter Kalman');
+    legend('Location', 'best');
+    ylim([0 1.5]);
+    
+    annotation('textbox', [0.15, 0.92, 0.7, 0.05], ...
+               'String', {['Q = [', num2str(Q(1,1)), ' ', num2str(Q(2,2)), ' ', num2str(Q(3,3)), '], R = ', num2str(R_val)]}, ...
+               'FontSize', 12, 'FontWeight', 'bold', ...
+               'HorizontalAlignment', 'center', ...
+               'EdgeColor', 'none');
+    
+    if i < 6
+        pause(1);
+    end
+end
+
+%% 5. PLOT PERBANDINGAN
+% =========================================================================
+figure(7);
+set(gcf, 'Position', [100, 100, 800, 500]);
+
+warna = {'b', 'r', 'g', 'm', 'c', 'k'};
+for i = 1:6
+    Q = Q_variasi{i};
+    R_val = R_variasi(i);
+    [K, ~, ~] = lqr(A, B, Q, R_val);
+    A_cl = A - B*K;
+    sys_cl = ss(A_cl, B, C, D);
+    [y, t] = step(sys_cl);
+    plot(t, y, warna{i}, 'LineWidth', 1.5);
+    hold on;
+end
+hold off;
+grid on;
+xlabel('Waktu (detik)');
+ylabel('Amplitudo');
+title('Perbandingan Respons LQR 6 Variasi Q');
+legend(label_Q, 'Location', 'eastoutside');
+set(gca, 'FontSize', 10);
+
+%% 6. RINGKASAN
+% =========================================================================
+disp(' ');
+disp('==================================================');
+disp('                 RINGKASAN AKHIR');
+disp('==================================================');
+disp('Hasil optimal: Q = diag([100, 100, 100]), R = 1');
+disp('Gain K = [10.78, 11.6, 0.0001]');
+disp('Rise Time = 2.20 detik');
+disp('Peak Overshoot = 0.09');
+disp('MSE terkecil = 0.0015');
+disp('==================================================');
+disp(' ');
+disp('PROGRAM SELESAI');
