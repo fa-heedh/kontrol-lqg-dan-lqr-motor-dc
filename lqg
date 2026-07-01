@@ -1,0 +1,1094 @@
+%% ============================================================
+% MAIN PROGRAM
+% Linear Quadratic Gaussian (LQG)
+% DC Motor Speed Control
+%==============================================================
+
+clear;
+clc;
+close all;
+
+disp('===========================================')
+disp('      DC MOTOR SPEED CONTROL USING LQG')
+disp('===========================================')
+
+%% ------------------------------------------------------------
+% Motor Parameter
+%% ------------------------------------------------------------
+
+param = motor_parameter();
+
+%% ------------------------------------------------------------
+% State Space Model
+%% ------------------------------------------------------------
+
+sys = state_space_model(param);
+
+A = sys.A;
+B = sys.B;
+C = sys.C;
+D = sys.D;
+
+disp(' ')
+disp('State Space Model')
+disp(sys)
+
+%% ------------------------------------------------------------
+% Controllability
+%% ------------------------------------------------------------
+
+Co = ctrb(A,B);
+
+if rank(Co)==length(A)
+
+    disp('System Controllable')
+
+else
+
+    error('System NOT Controllable')
+
+end
+
+%% ------------------------------------------------------------
+% Observability
+%% ------------------------------------------------------------
+
+Ob = obsv(A,C);
+
+if rank(Ob)==length(A)
+
+    disp('System Observable')
+
+else
+
+    error('System NOT Observable')
+
+end
+
+%% ------------------------------------------------------------
+% LQR Controller
+%% ------------------------------------------------------------
+
+[K,Q,R] = lqr_design(param,A,B);
+
+disp(' ')
+disp('State Feedback Gain K')
+disp(K)
+
+%% ------------------------------------------------------------
+% Kalman Filter
+%% ------------------------------------------------------------
+
+[L,Qn,Rn] = kalman_design(param,A,C);
+
+disp(' ')
+disp('Kalman Gain')
+disp(L)
+
+%% ------------------------------------------------------------
+% Simulation Time
+%% ------------------------------------------------------------
+
+Ts = param.Ts;
+
+Tend = param.Tend;
+
+t = 0:Ts:Tend;
+
+%% ------------------------------------------------------------
+% Reference Speed
+%% ------------------------------------------------------------
+
+reference = param.reference*ones(size(t));
+
+%% ------------------------------------------------------------
+% Scenario 1
+% Open Loop
+%% ------------------------------------------------------------
+
+disp(' ')
+disp('Running Scenario 1')
+
+result1 = simulation(...
+            A,...
+            B,...
+            C,...
+            K,...
+            L,...
+            reference,...
+            t,...
+            1);
+
+%% ------------------------------------------------------------
+% Scenario 2
+% LQG
+%% ------------------------------------------------------------
+
+disp(' ')
+disp('Running Scenario 2')
+
+result2 = simulation(...
+            A,...
+            B,...
+            C,...
+            K,...
+            L,...
+            reference,...
+            t,...
+            2);
+
+%% ------------------------------------------------------------
+% Scenario 3
+% LQG + Measurement Noise
+%% ------------------------------------------------------------
+
+disp(' ')
+disp('Running Scenario 3')
+
+result3 = simulation(...
+            A,...
+            B,...
+            C,...
+            K,...
+            L,...
+            reference,...
+            t,...
+            3);
+
+%% ------------------------------------------------------------
+% Performance
+%% ------------------------------------------------------------
+
+perf1 = performance(result1);
+
+perf2 = performance(result2);
+
+perf3 = performance(result3);
+
+%% ------------------------------------------------------------
+% Display Result
+%% ------------------------------------------------------------
+
+disp(' ')
+disp('================ PERFORMANCE ================')
+
+disp('Scenario 1')
+disp(perf1)
+
+disp('Scenario 2')
+disp(perf2)
+
+disp('Scenario 3')
+disp(perf3)
+
+%% ------------------------------------------------------------
+% Closed Loop Eigenvalues
+%% ------------------------------------------------------------
+
+Acl = A-B*K;
+
+disp(' ')
+disp('Closed Loop Eigenvalues')
+
+disp(eig(Acl))
+
+%% ------------------------------------------------------------
+% Plot
+%% ------------------------------------------------------------
+
+plot_result(result1,...
+            result2,...
+            result3)
+
+disp(' ')
+disp('Simulation Finished')
+function param = motor_parameter()
+
+%==========================================================
+% DC MOTOR PARAMETERS
+%==========================================================
+
+% Electrical Parameters
+param.R  = 2;          % Armature Resistance (Ohm)
+param.L  = 0.5;        % Armature Inductance (H)
+
+% Mechanical Parameters
+param.J  = 0.02;       % Rotor Inertia (kg.m^2)
+param.b  = 0.20;       % Viscous Friction (N.m.s)
+
+% Motor Constants
+param.Kt = 0.10;       % Torque Constant (N.m/A)
+param.Kb = 0.10;       % Back EMF Constant (V.s/rad)
+
+%==========================================================
+% INITIAL CONDITIONS
+%==========================================================
+
+param.x0 = [0;
+            0];
+
+%==========================================================
+% SIMULATION PARAMETERS
+%==========================================================
+
+param.Ts   = 0.01;     % Sampling Time (s)
+param.Tend = 5;        % Simulation Time (s)
+
+%==========================================================
+% REFERENCE
+%==========================================================
+
+param.reference = 100;     % Desired Speed (rad/s)
+
+%==========================================================
+% LQR WEIGHTING MATRICES
+%==========================================================
+
+param.Q = [100 0;
+             0 1];
+
+param.Rlqr = 0.01;
+
+%==========================================================
+% KALMAN FILTER PARAMETERS
+%==========================================================
+
+% Process Noise Covariance
+param.Qn = [0.001 0;
+            0 0.001];
+
+% Measurement Noise Covariance
+param.Rn = 0.05;
+
+%==========================================================
+% MEASUREMENT NOISE
+%==========================================================
+
+param.NoiseSTD = 2;     % Standard Deviation
+
+%==========================================================
+% INPUT LIMIT
+%==========================================================
+
+param.Umax = 24;        % Maximum Voltage
+param.Umin = -24;       % Minimum Voltage
+
+%==========================================================
+% PERFORMANCE BAND
+%==========================================================
+
+param.SettlingBand = 0.02;
+
+end
+function sys = state_space_model(param)
+
+%==========================================================
+% STATE-SPACE MODEL OF DC MOTOR
+%
+% State:
+% x1 = Armature Current (A)
+% x2 = Angular Speed (rad/s)
+%
+% Input:
+% u = Armature Voltage (V)
+%
+% Output:
+% y = Angular Speed (rad/s)
+%==========================================================
+
+%% ---------------------------------------------------------
+% Read Parameters
+%% ---------------------------------------------------------
+
+R  = param.R;
+L  = param.L;
+J  = param.J;
+b  = param.b;
+Kt = param.Kt;
+Kb = param.Kb;
+
+%% ---------------------------------------------------------
+% State Matrix
+%% ---------------------------------------------------------
+
+A = [ -R/L      -Kb/L ;
+       Kt/J     -b/J ];
+
+%% ---------------------------------------------------------
+% Input Matrix
+%% ---------------------------------------------------------
+
+B = [ 1/L ;
+      0   ];
+
+%% ---------------------------------------------------------
+% Output Matrix
+%% ---------------------------------------------------------
+
+C = [0 1];
+
+%% ---------------------------------------------------------
+% Feedthrough Matrix
+%% ---------------------------------------------------------
+
+D = 0;
+
+%% ---------------------------------------------------------
+% Create State Space Model
+%% ---------------------------------------------------------
+
+sys = ss(A,B,C,D);
+
+%% ---------------------------------------------------------
+% Store Matrices
+%% ---------------------------------------------------------
+
+sys.StateName = {'Armature Current','Angular Speed'};
+
+sys.InputName = {'Armature Voltage'};
+
+sys.OutputName = {'Motor Speed'};
+
+end
+function [K,Q,R,P,eigCL] = lqr_design(param,A,B)
+
+%==========================================================
+% LQR CONTROLLER DESIGN
+%==========================================================
+%
+% Cost Function
+%
+%           ∞
+% J = ∫ (x'Qx + u'Ru) dt
+%           0
+%
+%==========================================================
+
+%% ---------------------------------------------------------
+% Weighting Matrices
+%% ---------------------------------------------------------
+
+Q = param.Q;
+R = param.Rlqr;
+
+%% ---------------------------------------------------------
+% LQR Design
+%% ---------------------------------------------------------
+
+[K,P,eigCL] = lqr(A,B,Q,R);
+
+%% ---------------------------------------------------------
+% Display Results
+%% ---------------------------------------------------------
+
+disp(' ')
+disp('==========================================')
+disp('        LQR CONTROLLER DESIGN')
+disp('==========================================')
+
+disp('State Weight Matrix (Q)')
+disp(Q)
+
+disp('Control Weight (R)')
+disp(R)
+
+disp(' ')
+disp('Optimal State Feedback Gain (K)')
+disp(K)
+
+disp(' ')
+disp('Riccati Matrix (P)')
+disp(P)
+
+disp(' ')
+disp('Closed-Loop Eigenvalues')
+disp(eigCL)
+
+%% ---------------------------------------------------------
+% Stability Check
+%% ---------------------------------------------------------
+
+if all(real(eigCL)<0)
+
+    disp(' ')
+    disp('Closed-loop system is STABLE')
+
+else
+
+    warning('Closed-loop system is UNSTABLE')
+
+end
+
+end
+function [L,Qn,Rn,P,eigKF] = kalman_design(param,A,C)
+
+%==========================================================
+% KALMAN FILTER DESIGN
+%==========================================================
+%
+% Plant:
+%   x_dot = A*x + w
+%   y     = C*x + v
+%
+% w : Process Noise
+% v : Measurement Noise
+%
+%==========================================================
+
+%% ---------------------------------------------------------
+% Noise Covariance Matrices
+%% ---------------------------------------------------------
+
+Qn = param.Qn;
+Rn = param.Rn;
+
+%% ---------------------------------------------------------
+% Process Noise Matrix
+%% ---------------------------------------------------------
+
+G = eye(size(A));
+
+%% ---------------------------------------------------------
+% Kalman Gain
+%% ---------------------------------------------------------
+
+[L,P,eigKF] = lqe(A,G,C,Qn,Rn);
+
+%% ---------------------------------------------------------
+% Display Results
+%% ---------------------------------------------------------
+
+disp(' ')
+disp('==========================================')
+disp('        KALMAN FILTER DESIGN')
+disp('==========================================')
+
+disp('Process Noise Covariance (Qn)')
+disp(Qn)
+
+disp('Measurement Noise Covariance (Rn)')
+disp(Rn)
+
+disp(' ')
+disp('Kalman Gain (L)')
+disp(L)
+
+disp(' ')
+disp('Estimator Error Covariance (P)')
+disp(P)
+
+disp(' ')
+disp('Estimator Eigenvalues')
+disp(eigKF)
+
+%% ---------------------------------------------------------
+% Stability Check
+%% ---------------------------------------------------------
+
+if all(real(eigKF)<0)
+
+    disp(' ')
+    disp('Kalman Filter is STABLE')
+
+else
+
+    warning('Kalman Filter is UNSTABLE')
+
+end
+
+end
+function result = simulation(A,B,C,K,L,reference,t,scenario)
+
+%==========================================================
+% SIMULATION
+%
+% Scenario 1 : Open Loop
+% Scenario 2 : LQG
+% Scenario 3 : LQG + Measurement Noise
+%
+% State:
+% x1 = Armature Current (A)
+% x2 = Angular Speed (rad/s)
+%==========================================================
+
+dt = t(2)-t(1);
+
+N = length(t);
+
+%% ---------------------------------------------------------
+% Initialization
+%% ---------------------------------------------------------
+
+x = zeros(2,N);
+xhat = zeros(2,N);
+
+y = zeros(1,N);
+u = zeros(1,N);
+
+x(:,1) = [0;0];
+xhat(:,1) = [0;0];
+
+%% ---------------------------------------------------------
+% Reference
+%% ---------------------------------------------------------
+
+r = reference(1);
+
+%% ---------------------------------------------------------
+% Simulation Loop
+%% ---------------------------------------------------------
+
+for k = 1:N-1
+
+    switch scenario
+
+        %==================================================
+        % SCENARIO 1 : OPEN LOOP
+        %==================================================
+        case 1
+
+            u(k) = 12;
+
+            dx = A*x(:,k) + B*u(k);
+
+            x(:,k+1) = x(:,k) + dt*dx;
+
+            y(k) = C*x(:,k);
+
+        %==================================================
+        % SCENARIO 2 : LQG
+        %==================================================
+        case 2
+
+            u(k) = -K*xhat(:,k);
+
+            dx = A*x(:,k) + B*u(k);
+
+            x(:,k+1) = x(:,k) + dt*dx;
+
+            y(k) = C*x(:,k);
+
+            yhat = C*xhat(:,k);
+
+            dxhat = A*xhat(:,k) + ...
+                    B*u(k) + ...
+                    L*(y(k)-yhat);
+
+            xhat(:,k+1) = xhat(:,k) + dt*dxhat;
+
+        %==================================================
+        % SCENARIO 3 : LQG + Noise
+        %==================================================
+        case 3
+
+            u(k) = -K*xhat(:,k);
+
+            dx = A*x(:,k) + B*u(k);
+
+            x(:,k+1) = x(:,k) + dt*dx;
+
+            noise = 2*randn;
+
+            y(k) = C*x(:,k) + noise;
+
+            yhat = C*xhat(:,k);
+
+            dxhat = A*xhat(:,k) + ...
+                    B*u(k) + ...
+                    L*(y(k)-yhat);
+
+            xhat(:,k+1) = xhat(:,k) + dt*dxhat;
+
+    end
+
+end
+
+%% ---------------------------------------------------------
+% Last Sample
+%% ---------------------------------------------------------
+
+y(end) = C*x(:,end);
+
+u(end) = u(end-1);
+
+%% ---------------------------------------------------------
+% Error
+%% ---------------------------------------------------------
+
+error = reference(:)-y(:);
+
+%% ---------------------------------------------------------
+% Mean Square Error
+%% ---------------------------------------------------------
+
+MSE = mean(error.^2);
+
+%% ---------------------------------------------------------
+% Save Result
+%% ---------------------------------------------------------
+
+result.time = t(:);
+
+result.reference = reference(:);
+
+result.output = y(:);
+
+result.state = x';
+
+result.estimate = xhat';
+
+result.control = u(:);
+
+result.error = error;
+
+result.MSE = MSE;
+
+result.scenario = scenario;
+
+end
+function perf = performance(result)
+
+%==========================================================
+% PERFORMANCE ANALYSIS
+%==========================================================
+%
+% Calculates:
+% - Rise Time
+% - Peak Time
+% - Settling Time (2%)
+% - Overshoot
+% - Steady-State Error
+% - MSE
+% - RMSE
+% - MAE
+% - IAE
+% - ISE
+%
+%==========================================================
+
+%% ---------------------------------------------------------
+% Data
+%% ---------------------------------------------------------
+
+t = result.time;
+y = result.output;
+r = result.reference;
+
+%% ---------------------------------------------------------
+% Final Value
+%% ---------------------------------------------------------
+
+yss = y(end);
+rss = r(end);
+
+%% ---------------------------------------------------------
+% Steady State Error
+%% ---------------------------------------------------------
+
+SSE = abs(rss - yss);
+
+%% ---------------------------------------------------------
+% Rise Time (10% - 90%)
+%% ---------------------------------------------------------
+
+idx10 = find(y >= 0.1*rss,1,'first');
+idx90 = find(y >= 0.9*rss,1,'first');
+
+if isempty(idx10) || isempty(idx90)
+
+    RiseTime = NaN;
+
+else
+
+    RiseTime = t(idx90)-t(idx10);
+
+end
+
+%% ---------------------------------------------------------
+% Peak Time & Peak Value
+%% ---------------------------------------------------------
+
+[PeakValue,indexPeak] = max(y);
+
+PeakTime = t(indexPeak);
+
+%% ---------------------------------------------------------
+% Percent Overshoot
+%% ---------------------------------------------------------
+
+if rss~=0
+
+    Overshoot = ((PeakValue-rss)/rss)*100;
+
+    if Overshoot<0
+        Overshoot = 0;
+    end
+
+else
+
+    Overshoot = 0;
+
+end
+
+%% ---------------------------------------------------------
+% Settling Time (2%)
+%% ---------------------------------------------------------
+
+band = 0.02*abs(rss);
+
+idx = find(abs(y-rss)>band);
+
+if isempty(idx)
+
+    SettlingTime = 0;
+
+elseif idx(end)==length(t)
+
+    SettlingTime = NaN;
+
+else
+
+    SettlingTime = t(idx(end)+1);
+
+end
+
+%% ---------------------------------------------------------
+% Error
+%% ---------------------------------------------------------
+
+e = r-y;
+
+%% ---------------------------------------------------------
+% Error Performance
+%% ---------------------------------------------------------
+
+MSE = mean(e.^2);
+
+RMSE = sqrt(MSE);
+
+MAE = mean(abs(e));
+
+IAE = trapz(t,abs(e));
+
+ISE = trapz(t,e.^2);
+
+ITAE = trapz(t,t.*abs(e));
+
+%% ---------------------------------------------------------
+% Maximum Error
+%% ---------------------------------------------------------
+
+MaxError = max(abs(e));
+
+%% ---------------------------------------------------------
+% Save Structure
+%% ---------------------------------------------------------
+
+perf.RiseTime = RiseTime;
+
+perf.PeakTime = PeakTime;
+
+perf.PeakValue = PeakValue;
+
+perf.SettlingTime = SettlingTime;
+
+perf.Overshoot = Overshoot;
+
+perf.SteadyStateError = SSE;
+
+perf.MaximumError = MaxError;
+
+perf.MSE = MSE;
+
+perf.RMSE = RMSE;
+
+perf.MAE = MAE;
+
+perf.IAE = IAE;
+
+perf.ISE = ISE;
+
+perf.ITAE = ITAE;
+
+%% ---------------------------------------------------------
+% Display Result
+%% ---------------------------------------------------------
+
+disp('==========================================')
+disp('Performance Index')
+disp('==========================================')
+
+fprintf('Rise Time          : %.4f s\n',RiseTime);
+fprintf('Peak Time          : %.4f s\n',PeakTime);
+fprintf('Settling Time      : %.4f s\n',SettlingTime);
+fprintf('Overshoot          : %.2f %%\n',Overshoot);
+fprintf('Steady State Error : %.4f\n',SSE);
+fprintf('Maximum Error      : %.4f\n',MaxError);
+fprintf('MSE                : %.6f\n',MSE);
+fprintf('RMSE               : %.6f\n',RMSE);
+fprintf('MAE                : %.6f\n',MAE);
+fprintf('IAE                : %.6f\n',IAE);
+fprintf('ISE                : %.6f\n',ISE);
+fprintf('ITAE               : %.6f\n',ITAE);
+
+end
+function plot_result(result1,result2,result3)
+
+%==========================================================
+% PLOT RESULTS
+% Linear Quadratic Gaussian (LQG)
+%==========================================================
+
+%% ========================================================
+% Figure 1 : Speed Response
+%% ========================================================
+
+figure('Name','Speed Response','NumberTitle','off');
+
+plot(result1.time,result1.reference,'k--','LineWidth',2)
+hold on
+plot(result1.time,result1.output,'LineWidth',2)
+plot(result2.time,result2.output,'LineWidth',2)
+plot(result3.time,result3.output,'LineWidth',2)
+
+grid on
+xlabel('Time (s)')
+ylabel('Speed (rad/s)')
+title('DC Motor Speed Response')
+
+legend('Reference',...
+       'Open Loop',...
+       'LQG',...
+       'LQG + Noise',...
+       'Location','best')
+
+%% ========================================================
+% Figure 2 : Control Signal
+%% ========================================================
+
+figure('Name','Control Signal','NumberTitle','off');
+
+plot(result2.time,...
+     result2.control,...
+     'LineWidth',2)
+
+hold on
+
+plot(result3.time,...
+     result3.control,...
+     'LineWidth',2)
+
+grid on
+
+xlabel('Time (s)')
+ylabel('Voltage (V)')
+title('Control Signal')
+
+legend('LQG',...
+       'LQG + Noise',...
+       'Location','best')
+
+%% ========================================================
+% Figure 3 : Tracking Error
+%% ========================================================
+
+figure('Name','Tracking Error','NumberTitle','off');
+
+plot(result1.time,...
+     result1.error,...
+     'LineWidth',2)
+
+hold on
+
+plot(result2.time,...
+     result2.error,...
+     'LineWidth',2)
+
+plot(result3.time,...
+     result3.error,...
+     'LineWidth',2)
+
+grid on
+
+xlabel('Time (s)')
+ylabel('Error (rad/s)')
+title('Tracking Error')
+
+legend('Open Loop',...
+       'LQG',...
+       'LQG + Noise',...
+       'Location','best')
+
+%% ========================================================
+% Figure 4 : Armature Current
+%% ========================================================
+
+figure('Name','Armature Current','NumberTitle','off');
+
+plot(result2.time,...
+     result2.state(:,1),...
+     'LineWidth',2)
+
+hold on
+
+plot(result3.time,...
+     result3.state(:,1),...
+     'LineWidth',2)
+
+grid on
+
+xlabel('Time (s)')
+ylabel('Current (A)')
+title('Armature Current')
+
+legend('LQG',...
+       'LQG + Noise',...
+       'Location','best')
+
+%% ========================================================
+% Figure 5 : Motor Speed State
+%% ========================================================
+
+figure('Name','Motor Speed State','NumberTitle','off');
+
+plot(result2.time,...
+     result2.state(:,2),...
+     'LineWidth',2)
+
+hold on
+
+plot(result3.time,...
+     result3.state(:,2),...
+     'LineWidth',2)
+
+grid on
+
+xlabel('Time (s)')
+ylabel('Speed (rad/s)')
+title('Motor Speed State')
+
+legend('LQG',...
+       'LQG + Noise',...
+       'Location','best')
+
+%% ========================================================
+% Figure 6 : Kalman Estimation
+%% ========================================================
+
+figure('Name','Kalman Estimation','NumberTitle','off');
+
+plot(result3.time,...
+     result3.state(:,2),...
+     'LineWidth',2)
+
+hold on
+
+plot(result3.time,...
+     result3.estimate(:,2),...
+     '--',...
+     'LineWidth',2)
+
+grid on
+
+xlabel('Time (s)')
+ylabel('Speed (rad/s)')
+title('Kalman State Estimation')
+
+legend('True Speed',...
+       'Estimated Speed',...
+       'Location','best')
+
+%% ========================================================
+% Figure 7 : Estimation Error
+%% ========================================================
+
+figure('Name','Estimation Error','NumberTitle','off');
+
+estError = result3.state(:,2)-result3.estimate(:,2);
+
+plot(result3.time,...
+     estError,...
+     'LineWidth',2)
+
+grid on
+
+xlabel('Time (s)')
+ylabel('Error (rad/s)')
+title('Kalman Estimation Error')
+
+%% ========================================================
+% Figure 8 : Mean Square Error
+%% ========================================================
+
+figure('Name','Performance Comparison','NumberTitle','off');
+
+MSE = [result1.MSE
+       result2.MSE
+       result3.MSE];
+
+bar(MSE)
+
+set(gca,'XTickLabel',...
+    {'Open Loop',...
+     'LQG',...
+     'LQG + Noise'})
+
+ylabel('Mean Square Error')
+
+title('Performance Comparison')
+
+grid on
+
+%% ========================================================
+% Figure 9 : Comparison of Output
+%% ========================================================
+
+figure('Name','Output Comparison','NumberTitle','off');
+
+subplot(3,1,1)
+
+plot(result1.time,...
+     result1.output,...
+     'LineWidth',2)
+
+grid on
+
+title('Scenario 1 : Open Loop')
+
+ylabel('Speed')
+
+subplot(3,1,2)
+
+plot(result2.time,...
+     result2.output,...
+     'LineWidth',2)
+
+grid on
+
+title('Scenario 2 : LQG')
+
+ylabel('Speed')
+
+subplot(3,1,3)
+
+plot(result3.time,...
+     result3.output,...
+     'LineWidth',2)
+
+grid on
+
+title('Scenario 3 : LQG + Measurement Noise')
+
+xlabel('Time (s)')
+ylabel('Speed')
+
+%% ========================================================
+% END
+%% ========================================================
+
+disp(' ')
+disp('======================================')
+disp('All simulation plots successfully generated.')
+disp('======================================')
+
+end
